@@ -5,7 +5,8 @@ import streamlit as st
 from groq import Groq
 from youtube_transcript_api import YouTubeTranscriptApi
 
-MODEL = "openai/gpt-oss-120b"
+# Chat models on Groq's free plan (update this list if Groq changes it)
+FREE_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 MAX_CHARS = 16000  # keeps us inside Groq's free token limit
 
 st.set_page_config(page_title="YouTube Summarizer", page_icon="🎬")
@@ -36,34 +37,53 @@ def shorten(text):
     return " ... ".join(text[i * step : i * step + size] for i in range(8))
 
 
-def ask_groq(api_key, messages):
+def get_free_models(api_key):
+    # Ask Groq which models exist now. This also checks that the key works.
+    available = [m.id for m in Groq(api_key=api_key).models.list().data]
+    return [m for m in FREE_MODELS if m in available]
+
+
+def ask_groq(api_key, model, messages):
     client = Groq(api_key=api_key)
     response = client.chat.completions.create(
-        model=MODEL,
+        model=model,
         messages=messages,
         temperature=0.3,
         max_completion_tokens=1500,
-        reasoning_effort="low",
+        reasoning_effort="low" if "gpt-oss" in model else "none",
     )
     return response.choices[0].message.content
 
 
-# ---- Cell 4: Sidebar and inputs ----
+# ---- Cell 4: Step 1 (API key), Step 2 (model), Step 3 (video) ----
 with st.sidebar:
     st.header("⚙️ Configuration")
-    api_key = st.text_input("Enter your Groq API key", type="password")
+    api_key = st.text_input("Step 1: Enter your Groq API key", type="password").strip()
     st.markdown("[Get a free key](https://console.groq.com/keys)")
 
+    model = None
+    if api_key:
+        try:
+            models = get_free_models(api_key)
+            if models:
+                model = st.selectbox("Step 2: Select a free AI model", models)
+                st.success("Ready!")
+            else:
+                st.error("No listed free model is available. Update FREE_MODELS.")
+        except Exception as e:
+            st.error(f"Could not connect to Groq: {e}")
+
+if not model:
+    st.info("👈 Enter your Groq API key in the sidebar to start.")
+    st.stop()
+
+st.subheader("Step 3: Summarize a video")
 url = st.text_input("YouTube link")
 pasted = st.text_area("...or paste a transcript here", height=150)
 
 
 # ---- Cell 5: Make the summary ----
 if st.button("Summarize", type="primary"):
-    if not api_key:
-        st.error("Please enter your Groq API key in the sidebar.")
-        st.stop()
-
     # Forget the previous video
     st.session_state.pop("summary", None)
     st.session_state.chat = []
@@ -93,7 +113,7 @@ if st.button("Summarize", type="primary"):
     )
     try:
         with st.spinner("Summarizing..."):
-            st.session_state.summary = ask_groq(api_key, [{"role": "user", "content": prompt}])
+            st.session_state.summary = ask_groq(api_key, model, [{"role": "user", "content": prompt}])
     except Exception as e:
         st.error(f"Groq error: {e}")
 
@@ -118,10 +138,8 @@ if "summary" in st.session_state:
         new_message = {"role": "user", "content": question}
         recent = st.session_state.chat[-4:]  # remember the last 2 Q&As
         try:
-            if not api_key:
-                raise ValueError("Enter your API key in the sidebar.")
             with st.spinner("Thinking... (the free plan may make you wait)"):
-                answer = ask_groq(api_key, [system, *recent, new_message])
+                answer = ask_groq(api_key, model, [system, *recent, new_message])
             st.chat_message("assistant").markdown(answer)
             st.session_state.chat += [new_message, {"role": "assistant", "content": answer}]
         except Exception as e:
